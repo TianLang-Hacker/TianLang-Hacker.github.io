@@ -1,0 +1,589 @@
+---
+title: 在 Linux 上借助 Cloudflare 部署 DDNS 服务
+description: 在家庭宽带的公网 IPv6 环境下，于 Linux 小主机上借助 Cloudflare 部署 DDNS 服务
+pubDate: 2026-12-27
+categories:
+  - Linux
+  - NAS
+tags:
+  - Linux
+  - DDNS
+  - Cloudflare
+---
+import Warning from "@components/mdx/Warning.astro";
+import Error from "@components/mdx/Error.astro";
+import Info from "@components/mdx/Info.astro";
+import Success from "@components/mdx/Success.astro";
+
+## 前言
+根据《工业和信息化部办公厅 中央网信办秘书局关于开展“网络去NAT”专项工作 进一步深化IPv6部署应用的通知》，一般来说现在的家庭宽带基本上都有了公网 IPv6，如果发现自己的设备没有公网 IPv6，
+可以看看自己的路由器或者光猫有没有开启 IPv6，一番排查下来确实没有获取到的建议联系运营商客服问他们要，一般来说 IPv4 难要但 IPv6 就很容易了。
+
+## 准备工作
+> - 一台 Linux 小主机（或者自己的电脑）
+> - 一个属于自己的域名（放在 Cloudflare 上托管）
+> - 一个公网 IPv4 或者 IPv6（本次以 IPv6 为例）
+
+<Warning>注意：以下文章的敏感信息（IPv6 和 API Token 等）均已打码或替换处理。</Warning>
+
+## 检测自己的 IPv6
+### 查看自己的主机有没有获取到 IPv6 连接
+
+```bash
+ifconfig
+```
+
+如果发现没有找到这个命令就安装 `net-tools` 工具。
+
+```bash
+apt install net-tools
+```
+
+<p></p>
+
+```bash
+ifconfig
+
+eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500
+        inet 192.168.1.10  netmask 255.255.255.0  broadcast 192.168.1.255
+        inet6 240e:eee:eeee:eeee:eeee:eeee:eeee:eeee  prefixlen 64  scopeid 0x0<global>
+        inet6 240e:fff:ffff:ffff:ffff:ffff:ffff:ffff  prefixlen 64  scopeid 0x0<global>
+        inet6 fe80::b225:aaff:fe49:4fca  prefixlen 64  scopeid 0x20<link>
+        ether b0:25:aa:49:4f:ca  txqueuelen 1000  (Ethernet)
+        RX packets 1230831  bytes 1200874200 (1.1 GiB)
+        RX errors 0  dropped 52814  overruns 0  frame 0
+        TX packets 548377  bytes 131159757 (125.0 MiB)
+        TX errors 0  dropped 12 overruns 0  carrier 0  collisions 0
+```
+
+如果发现自己有两个公网 IPv6 则需要查看哪个是长期IPv6哪个是临时 IPv6。
+
+```bash
+ip -6 addr show scope global
+```
+
+<p></p>
+
+```bash
+2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 state UP 
+    inet6 240e:fff:ffff:ffff:ffff:ffff:ffff:ffff/64 scope global temporary dynamic 
+       valid_lft 162108sec preferred_lft 75707sec
+    inet6 240e:eee:eeee:eeee:eeee:eeee:eeee:eeee/64 scope global dynamic mngtmpaddr noprefixroute 
+       valid_lft 2591632sec preferred_lft 604432sec
+```
+看这两个 IP 哪个带 `temporary`字段，哪个就是临时IP，反之就是长期 IP。
+
+<p></p>
+
+可以看到 `240e:eee:eeee:eeee:eeee:eeee:eeee:eeee` 是长期IP，有效租期是 604432 秒（大约7天），使用这个 IP 作为 DDNS 服务。
+
+### 测试外网是否能直连设备
+可以在 <a href="https://www.itdog.cn/ping_ipv6" target='blank'>itdog</a> 的 `IPv6 Ping` 里测试自己的IPv6是否能被外网直连。
+
+<img src="/image/DDNS/itdog-ipv6-ping.png" width="800" height="700" />
+
+<Warning>正常来说由于光猫自带的防火墙存在，外网是无法 Ping 通设备的，需要进入光猫后台关掉 IPv6防火墙。如果检测后发现全国都能 Ping 通则跳过光猫设置。</Warning>
+
+---
+
+### 光猫设置
+<Error>注意，这一步则关闭光猫的 IPv6 防火墙，关闭后可能会受到外网的端口扫描和攻击，需要在设备配置好防火墙的入站规则或关闭设备或路由器的 IPv6 连接保护设备。</Error>
+
+以中国电信的光猫为例，使用 `192.168.1.1:8080` 进入 **传统** 的光猫后台。
+
+<img src="/image/DDNS/modem.png" />
+
+在光猫的背面可以看到账号和密码，输入账号密码后进入光猫 WebUI 后台。
+
+进入光猫 WebUI 后找到 `安全 - 防火墙 - IPv6 防火墙` ，在 IPv6 防火墙里发现 `使能IPv6防火墙控制转发报文：`的按钮是失效的且默认勾选。
+
+<img src="/image/DDNS/Firewall.png" width="800" height="1000" />
+
+在这个页面上按键盘 `F12` 开启开发者工具，然后快捷键 `Ctrl + Shift + C` 选取页面中的元素，选中 `应用` 按钮和旁边的勾选框（按钮元素是`<button>`，勾选框元素是`<input>`）。
+
+<img src="/image/DDNS/input-disabled.png" width="1000" height="800" />
+
+找到 `disabled` 属性，删除 `disabled` 即可激活按钮元素和勾选框元素（F12大法啊孩子们😋）。
+
+激活元素后取消勾选 `使能IPv6防火墙控制转发报文：` 即可关闭 IPv6 防火墙，此时在 `itdog` 的 Ping 测试应该能 Ping 通。
+
+<img src="/image/DDNS/itdog-ipv6-success.png" width="800" height="800" />
+
+关闭防火墙后的效果
+
+---
+
+## 获取 Cloudflare API Token 和添加 DNS AAAA 记录（子域名）
+### 添加 DNS AAAA 记录（子域名）
+在 `https://dash.cloudflare.com` 里找到自己托管的域名，点进去后找到 `DNS - 记录`，在 DNS 记录里选择 `添加记录`，类型选择`AAAA（IPv6）`，如果你有公网IPv4那么类型选择`A`。
+名称可以自定义，这里以 `test` 为例，IPv6 地址填写需要部署 DDNS 服务设备的 IPv6，代理状态切换成 `仅 DNS（灰云）`，最后保存即可。
+
+<img src="/image/DDNS/AAAA.png" />
+
+### 添加 API Token
+在 `https://dash.cloudflare.com` 里找到 `设置 - 账户设置 - Access 管理 - 账户 API 令牌`，在账户 API 令牌里找到`创建令牌`。
+
+<img src="/image/DDNS/Cloudflare-API-Token.png" width="1000" height="800" />
+
+创建令牌后在令牌名称自定义一个名字，这里以 `DDNS-GO` 为例，然后在 `权限策略` 里找到 `Edit zone DNS`，选中后直接点击 `审核令牌` - `创建令牌`。
+
+<img src="/image/DDNS/API-Token-Created.png" width="1000" height="800" />
+
+获取到 API 令牌后保存好，后面会用到。
+
+---
+
+## 配置 DDNS
+### 安装DDNS-GO
+首先去 <a href="https://github.com/jeessy2/ddns-go/releases/latest" target='blank'>Github Release 下载最新版的 DDNS-GO</a>，解压到用户目录里。
+
+```bash
+mkdir -p ./DDNS-GO
+```
+
+<p></p>
+
+```bash
+tar -xzvf 文件名.tar.gz -C ./DDNS-GO
+```
+
+然后 `cd` 到DDNS-GO目录，最后安装 DDNS-GO。
+
+``` bash
+cd DDNS-GO/
+```
+
+<p></p>
+
+```bash
+chmod +x ddns-go
+```
+
+<p></p>
+
+```bash
+./ddns-go -s install
+```
+
+安装完成后在浏览器访问 `http://127.0.0.1:9876` 访问 DDNS-GO WebUI，设置好账号密码之后进入 DDNS-GO。
+
+### 配置 DDNS-GO
+
+<img src="/image/DDNS/DDNS-GO.png" width="800" height="1000" />
+
+DNS 服务商选择 `Cloudflare`，填入刚刚获取到的 API 令牌。
+
+<p></p>
+
+勾选 `IPv6`，获取 IP 方式选择 `通过网卡获取`，由于 `240e:eee:eeee:eeee:eeee:eeee:eeee:eeee` 是长期公网 IP，而它正好处于第一个，匹配正则表达式输入 `@1`。
+
+<p></p>
+
+Domains 填写刚刚创建好的 AAAA 记录，也就是 `test.tianlanghacker.moe`（根据自己的域名填写）。
+
+<p></p>
+
+在其他里勾选 `禁止公网访问`，以保护DDNS配置不被篡改，配置完成后保存即可。
+
+至此，DDNS 服务就配置完成。
+
+<p></p>
+
+<Error>http://[240e:eee:eeee:eeee:eeee:eeee:eeee:eeee]:1145</Error>
+
+<p></p>
+
+<Success>http://test.tianlanghacker.moe:1145</Success>
+
+访问 WebUI 再也不用记复杂还多变的 IPv6 地址了。
+
+---
+
+### 防火墙配置
+
+<Warning>注意：网络运营商会在城域网（BRAS/BNG）上封禁家庭宽带的 80 端口和 443 端口，如果想在公网上访问那么需要把正在使用这些端口的服务去更改端口或者把端口转发到别的端口上。</Warning>
+
+大部分 Linux 没有预装 `ufw` 防火墙软件，但其实 Linux 已经自带了一个防火墙软件，只是默认不启用而已，这次使用 `nftables` 配置入站规则实现防火墙功能。
+
+检查 `nftables.service` 的状态。
+
+```bash
+systemctl status nftables.service
+```
+
+<p></p>
+
+```bash
+○ nftables.service - nftables
+     Loaded: loaded (/usr/lib/systemd/system/nftables.service; disabled; preset: disabled)
+     Active: inactive (dead)
+       Docs: man:nft(8)
+             http://wiki.nftables.org
+```
+
+可以发现 `nftables` 并没有启用，既然可用就去写它的配置文件。
+
+```bash
+nano /etc/nftables.conf
+```
+
+<p></p>
+
+```shell
+#!/usr/sbin/nft -f
+#
+#   1：公网 IPv6 放行所需端口
+#   2：IPv4 局域网内所有端口放行，局域网内无限制
+#   其余入站流量默认丢弃（IPv4 公网、IPv6 其他端口）
+#
+
+flush ruleset
+
+table inet filter {
+
+    # ---- 局域网 IPv4 网段 ----
+    set lan_v4 {
+        type ipv4_addr
+        flags interval
+        elements = {
+            10.0.0.0/8,
+            172.16.0.0/12,
+            192.168.0.0/16
+        }
+    }
+
+    # ---- IPv6 对外放行的 TCP 端口 ----
+    set allow_v6 {
+        type inet_service
+        elements = { 80, 443, 1145, 6185, 5099, 5244, 6081, 8443, 10000, 17800 }
+    }
+
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        # 本地回环
+        iif lo accept
+
+        # 已建立/相关连接（避免重复匹配）
+        ct state established,related accept
+        ct state invalid drop
+
+        # IPv6 邻居发现 / 路由通告等必需的 ICMPv6
+        meta nfproto ipv6 meta l4proto icmpv6 accept
+
+        # ---- IPv4 局域网：所有端口无限制 ----
+        ip saddr @lan_v4 accept
+
+        # ---- IPv6：仅放行指定 TCP UDP 端口 ----
+        meta nfproto ipv6 tcp dport @allow_v6 accept
+        meta nfproto ipv6 udp dport @allow_v6 accept
+
+        # 其余流量由 policy drop 丢弃
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+
+        # 若本机作为网关，局域网 IPv4 之间互通无限制
+        ip saddr @lan_v4 ip daddr @lan_v4 accept
+
+        # 已建立连接的回程流量
+        ct state established,related accept
+    }
+
+    chain output {
+        type filter hook output priority filter; policy accept;
+    }
+}
+```
+
+加载配置文件。
+
+```bash
+nft -f /etc/nftables.conf
+```
+
+开机自启并立即启动。
+
+```bash
+systemctl enable --now nftables
+```
+
+查看 nftables 的运行状态。
+```bash
+systemctl status nftables.service
+```
+
+<p></p>
+
+```
+● nftables.service - nftables
+     Loaded: loaded (/usr/lib/systemd/system/nftables.service; enabled; preset: enabled)
+     Active: active (exited) since Thu 2026-12-24 22:01:45 CST; 1 seconds ago
+ Invocation: 734fb4f91c1f4c1fa6d98f9144c11772
+       Docs: man:nft(8)
+             http://wiki.nftables.org
+    Process: 1842876 ExecStart=/usr/sbin/nft -f /etc/nftables.conf (code=exited, status=0/SUCCESS)
+   Main PID: 1842876 (code=exited, status=0/SUCCESS)
+   Mem peak: 1.6M
+        CPU: 96ms
+
+Notice: journal has been rotated since unit was started, output may be incomplete.
+```
+
+### 本地 IPv4 端口转发到 IPv6 端口
+部分 WebUI 服务只监听 `127.0.0.1` 或者 `0.0.0.0`，并不会去监听 `[::]`，这些 WebUI 服务在设计底层的时候就没有考虑过 IPv6 访问的场景，而端口转发即可实现 IPv6 也能访问这些 WebUI。
+
+市面上大部分的端口转发工具要么太笨重，要么配置非常麻烦，例如转发一个端口就要写一个配置文件，如果有一堆端口呢？是不是要写一堆配置文件？咱们不能这样重复造轮子折磨自己。
+
+GitHub上有个项目叫 <a href="https://github.com/zhboner/realm/releases/latest" target='blank'>Realm</a>，它既轻量又配置方便，我们可以通过它来实现端口转发的功能。
+
+创建 Realm 文件夹。
+
+```bash
+mkdir -p ./Realm
+```
+
+把 GitHub 上下载好的 Realm 解压到 Realm 文件夹里。
+
+```bash
+tar -xzvf 文件名.tar.gz -C ./Realm
+```
+
+解压完成后在 Realm 文件夹里创建一个 `config.toml`文件。
+
+```bash
+nano ./Realm/config.toml
+```
+
+将以下内容复制到 `config.toml` 里。
+```toml
+# 本次以 6185 端口作为演示，根据自己的需求填写对应的端口
+
+[log]
+level = "info"
+output = "stdout"
+
+[network]
+no_tcp = false
+use_udp = true
+ipv6_only = true # 如果你有公网 IPv4 则可以删掉这个字段
+
+# TCP 协议
+[[endpoints]]
+listen = "[::]:6185"
+remote = "0.0.0.0:6185"
+protocol = "tcp"
+
+# UDP 协议
+[[endpoints]]
+listen = "[::]:6185"
+remote = "0.0.0.0:6185"
+protocol = "udp"
+
+```
+
+使用这个文件（临时测试）
+
+```bash
+realm -C config.toml
+```
+
+如果转发成功了可以把这个方案配置成系统服务（systemd）然后设置成开机自启动。
+
+首先在 `/etc/systemd/system` 创建一个 `realm.service` 文件。
+
+```bash
+nano /etc/systemd/system/realm.service
+```
+将以下内容复制到 `realm.service` 文件里。
+```shell
+[Unit]
+Description=Realm Port Forwarding Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/root/Realm/realm -c /root/Realm/config.toml # 根据 Realm 和 config.toml 的实际位置填写
+Restart=always
+RestartSec=3
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target
+```
+
+添加完成后让 `systemd` 重新读取配置文件。
+
+```bash
+systemctl daemon-reload
+```
+
+最后启动 `Realm` 并设置成开机自启动。
+
+```bash
+systemctl enable --now realm.service
+```
+
+查看 `realm.service` 的状态。
+
+```bash
+systemctl status realm.service
+```
+
+如果是正常的话你会看到它正在运行。
+
+```bash
+systemctl status realm.service
+
+● realm.service - Realm Port Forwarding Service
+     Loaded: loaded (/etc/systemd/system/realm.service; enabled; preset: enabled)
+     Active: active (running) since Thu 2026-12-17 23:19:07 CST; 1 seconds ago
+ Invocation: c8aa914d9c924870a56607973d4c86a1
+   Main PID: 83265 (realm)
+      Tasks: 5 (limit: 4300)
+     Memory: 4.5M (peak: 5.5M)
+        CPU: 570ms
+     CGroup: /system.slice/realm.service
+             └─83265 /root/Realm/realm -c /root/Realm/config.toml
+```
+
+
+至此，DDNS 配置已经全部完成了。。。。。。了吗？
+
+---
+
+## 配置反向代理实现输入域名无需附带端口
+<Info>如果访问域名的时候不想额外输入端口号的时候则可以考虑以下步骤。</Info>
+
+### Cloudflare 创建另一条 AAAA 记录
+首先在 Cloudflare DNS 里添加几条 AAAA 记录，这里以 `fucker` 作为演示😋。
+
+根据自己有多少服务配置多少个 AAAA 记录。
+
+<img src="/image/DDNS/Cloudflare-proxy.png" width="1000" height="800" />
+
+<Warning>注意：在这里必须让 Cloudflare 代理流量（黄云），因为这是个不可能三角（仅 DNS 解析、无需输入端口、访问成功）。如果你只想要仅 DNS 解析且无需输入端口则无法访问。</Warning>
+
+### 创建源服务器 SSL/TLS 证书
+
+<img src="/image/DDNS/Origin-certificate.png" width="1200" height="1000" />
+
+在自己的域名管理里找到 `SSL/TLS - 源服务器`，在 Origin 证书里选择 `创建证书`。选择 `使用 Cloudflare 生成私钥和 CSR`；私钥类型选择 `RSA (2048)`；主机名填写自己的域名和子域名，
+如果你有多个子域名可以填写 `*.example.com` （示例）；证书有效期为 15 年。
+
+创建完成后你会得到一条 PEM 格式的公钥和私钥，
+
+<img src="/image/DDNS/Key.png" width="1200" height="1000" />
+
+创建一个保存密钥的文件夹。
+
+```bash
+mkdir -p /etc/ssl/Cloudflare
+```
+
+将公钥（开头和结尾都写着 CERTIFICATE ）保存到 `/etc/ssl/Cloudflare`，名字随意，这里以 `fucker.crt` 作为例子。
+
+```bash
+nano /etc/ssl/Cloudflare/fuck.crt
+```
+
+把创建好的公钥粘贴进去即可。
+
+将私钥（开头和结尾都写着 PRIVATE KEY ）保存到 `/etc/ssl/Cloudflare`，名字随意，这里以 `fucker.key` 作为例子。
+
+```bash
+nano /etc/ssl/Cloudflare/fuck.key
+```
+
+把创建好的私钥粘贴进去即可。
+
+### 配置 SSL/TLS 加密模式
+
+<img src="/image/DDNS/SSL-TLS.png" width="1000" height="800" />
+
+<img src="/image/DDNS/SSL-TLS-mode.png" width="500" height="300" />
+
+在自己的域名管理里找到 `SSL/TLS - 概述`，点击右上角的 `配置`，在 `加密模式和源连接设置` 的 `加密模式` 里选择 `完整`，保存即可。
+
+### 配置 Origin Rules
+
+<img src="/image/DDNS/Origin-Rules.png" width="1000" height="800" />
+
+<img src="/image/DDNS/Origin-Rules-port.png" width="1000" height="800" />
+
+在域名管理里找到 `规则 - 概述 - Origin Rules`，点击 `创建规则`，规则名称随意，这里还是以 `Fucker` 为例；`当传入请求匹配时...` 的 `字段` 选择 `主机名` ，`运算符` 选择 `等于`，
+`值` 填入你的域名，这里以 `fucker.tianlanghacker.moe` 作为例子；`目标端口` 重写到 `8443`；`放置位置` 选择顺序选择 `最后一个`。
+
+### 配置 DDNS-GO
+
+回到 `DDNS-GO`，在 `Domains` 添加新添加的子域名 `fucker.tianlanghacker.moe`。
+
+<img src="/image/DDNS/DDNS-Proxy.png" width="1000" height="800" />
+
+此时 DDNS 就已经配置完毕。
+
+### 配置反向代理工具 Caddy
+
+现在市面上有很多网络工具，有强大的 `Nginx`，也有 `Caddy`，由于 Caddy 方便配置，这次就以 Caddy 实现反向代理功能。
+
+安装 `Caddy`。
+
+```bash
+apt install caddy
+```
+
+安装完成后编辑 `Caddy` 的配置文件 `Caddyfile`
+
+```bash
+nano /etc/caddy/Caddyfile
+```
+
+<p></p>
+
+```shell
+# The Caddyfile is an easy way to configure your Caddy web server.
+#
+# Unless the file starts with a global options block, the first
+# uncommented line is always the address of your site.
+#
+# To use your own domain name (with automatic HTTPS), first make
+# sure your domain's A/AAAA DNS records are properly pointed to
+# this machine's public IP, then replace ":80" below with your
+# domain name.
+
+#:80 {
+        # Set this path to your site's directory.
+#       root * /usr/share/caddy
+
+        # Enable the static file server.
+#       file_server
+
+        # Another common task is to set up a reverse proxy:
+        # reverse_proxy localhost:8080
+
+        # Or serve a PHP site through php-fpm:
+        # php_fastcgi localhost:9000
+#}
+
+# Refer to the Caddy docs for more information:
+# https://caddyserver.com/docs/caddyfile
+
+{
+    https_port 8443
+}
+
+fuck.tianlanghacker.moe {
+    reverse_proxy 127.0.0.1:6185 # 这里的端口以自己所用的服务为准，这里以6185为例。
+    tls /etc/ssl/Cloudflare/fuck.crt /etc/ssl/Cloudflare/fuck.key
+}
+
+```
+
+<p></p>
+
+<Info>由于宽带运营商封禁家庭宽带的 443 端口，推荐换用 8443 端口或者其他高位端口实现 443 端口的功能。</Info>
+
+
+至此，利用 Cloudflare 的 DDNS 服务算是真真正正配置完成。建议两种子域名都保留，方便不同的使用场景。一个为了 WebUI 的安全（Cloudflare 代理 橙云），一个为了快速访问（DNS 解析 灰云）。
