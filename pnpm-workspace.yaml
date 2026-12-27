@@ -9,6 +9,7 @@ overrides:
   astro: "^7.3.8"
   tar: "^7.5.21"
   svgo: "^4.1.0"
+  domutils: "^4.1.2"
   undici: "^7.30.2"
   zod: "^4.6.7"
   postcss: "^8.5.23"
