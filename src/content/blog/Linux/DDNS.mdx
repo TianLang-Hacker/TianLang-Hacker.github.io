@@ -75,7 +75,7 @@ ip -6 addr show scope global
 
 <p></p>
 
-可以看到 `240e:eee:eeee:eeee:eeee:eeee:eeee:eeee` 是长期IP，有效租期是 604432 秒（大约7天），使用这个 IP 作为 DDNS 服务。
+可以看到 `240e:eee:eeee:eeee:eeee:eeee:eeee:eeee` 是长期IP，首选租期是 604432 秒（大约7天），使用这个 IP 作为 DDNS 服务。
 
 ### 测试外网是否能直连设备
 可以在 <a href="https://www.itdog.cn/ping_ipv6" target='blank'>itdog</a> 的 `IPv6 Ping` 里测试自己的IPv6是否能被外网直连。
@@ -110,6 +110,8 @@ ip -6 addr show scope global
 <img src="/image/DDNS/itdog-ipv6-success.png" width="800" height="800" />
 
 关闭防火墙后的效果
+
+<Warning>光猫重启或运营商下发配置后 IPv6 可能会重新开启，需要自己重新按照上面的步骤手动关掉</Warning>
 
 ---
 
@@ -405,7 +407,10 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/root/Realm/realm -c /root/Realm/config.toml # 根据 Realm 和 config.toml 的实际位置填写
+
+# 根据 Realm 和 config.toml 的实际位置填写
+ExecStart=/root/Realm/realm -c /root/Realm/config.toml
+
 Restart=always
 RestartSec=3
 LimitNOFILE=1048576
